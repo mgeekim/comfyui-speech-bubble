@@ -18,7 +18,7 @@
 git clone https://github.com/mgeekim/comfyui-speech-bubble.git
 ```
 
-## 자동 배치
+## 말풍선 자동 배치 방법
 
 1. `placement`를 `auto`로 바꿉니다.
 2. `person_mask`에 인물 마스크를 연결합니다(필수).
