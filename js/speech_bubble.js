@@ -35,7 +35,6 @@ app.registerExtension({
         let scale = 1; // preview pixels per image pixel
         let bubble = null;
         let boxes = []; // [left, top, right, bottom] of each bubble in preview pixels, null without text
-        let placedSizes = []; // font sizes that auto placement used in the last run
         let busy = false;
         let stale = false;
 
@@ -47,10 +46,33 @@ app.registerExtension({
             others.splice(selected, 0, Object.fromEntries(FIELDS.map((name) => [name, widget(name).value])));
             return others;
         }
-        function select(bubbles, selected) {
+        // Where auto placement put each bubble in the last run. The inputs keep the spot that the user chose.
+        const placements = () => (node.properties.bubble_placed ??= []);
+        function shownBubbles() {
+            return allBubbles().map((b, i) => {
+                const placed = automatic() ? placements()[i] : null;
+                return placed ? { ...b, ...placed, font_size: Math.min(b.font_size, placed.font_size) } : b;
+            });
+        }
+        // Make the shown spots the chosen ones, so that editing starts from what is on screen.
+        function adopt(index) {
+            const placed = placements();
+            const bubbles = allBubbles();
+            bubbles.forEach((b, i) => {
+                if (!placed[i] || (index !== undefined && i !== index)) return;
+                const { font_size, ...spot } = placed[i];
+                Object.assign(b, spot);
+                placed[i] = { font_size };
+            });
+            store(bubbles, state().selected);
+        }
+        function store(bubbles, selected) {
             for (const name of FIELDS) widget(name).value = bubbles[selected][name];
             stateWidget.value = JSON.stringify({ selected, others: bubbles.filter((_, i) => i !== selected) });
             node.setDirtyCanvas(true, true);
+        }
+        function select(bubbles, selected) {
+            store(bubbles, selected);
             draw();
             refresh();
         }
@@ -65,6 +87,7 @@ app.registerExtension({
             const { selected } = state();
             bubbles.splice(selected, 1);
             boxes.splice(selected, 1);
+            placements().splice(selected, 1);
             select(bubbles, Math.max(0, selected - 1));
         });
         const next = button("다음 선택", () => {
@@ -78,7 +101,6 @@ app.registerExtension({
             const { width, height } = canvas;
             const { selected, others } = state();
             label.textContent = `${selected + 1} / ${others.length + 1}${automatic() ? " · 자동 배치" : ""}`;
-            canvas.style.cursor = automatic() ? "default" : "crosshair";
             remove.disabled = next.disabled = others.length === 0;
             ctx.fillStyle = "#555";
             ctx.fillRect(0, 0, width, height);
@@ -100,7 +122,8 @@ app.registerExtension({
             }
             if (widget("shape").value === "round") {
                 ctx.beginPath();
-                ctx.arc(widget("tail_x").value * width, widget("tail_y").value * height, 12, 0, 2 * Math.PI);
+                const { tail_x, tail_y } = shownBubbles()[selected];
+                ctx.arc(tail_x * width, tail_y * height, 12, 0, 2 * Math.PI);
                 ctx.fillStyle = "#f33";
                 ctx.fill();
             }
@@ -114,11 +137,8 @@ app.registerExtension({
             try {
                 while (stale) {
                     stale = false;
-                    const bubbles = allBubbles();
-                    bubbles.forEach((b, i) => {
-                        if (automatic()) b.font_size = Math.min(b.font_size, placedSizes[i] ?? Infinity);
-                        b.font_size = Math.max(1, b.font_size * scale);
-                    });
+                    const bubbles = shownBubbles();
+                    for (const b of bubbles) b.font_size = Math.max(1, b.font_size * scale);
                     const response = await api.fetchApi("/speech_bubble/preview", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
@@ -169,6 +189,7 @@ app.registerExtension({
             if (!drag) return;
             event.stopPropagation();
             const [x, y] = pointerPosition(event);
+            if (automatic()) adopt(state().selected);
             const place = (value) => Math.round(Math.min(Math.max(value, 0), 1) * 100) / 100;
             widget(`${drag.prefix}x`).value = place(x + drag.dx);
             widget(`${drag.prefix}y`).value = place(y + drag.dy);
@@ -191,10 +212,6 @@ app.registerExtension({
             const hit = (box) => box && px >= box[0] && px <= box[2] && py >= box[1] && py <= box[3];
             const { selected } = state();
             const index = hit(boxes[selected]) ? selected : boxes.findLastIndex(hit); // the last one is on top
-            if (automatic()) {
-                if (index >= 0 && index !== selected) select(allBubbles(), index);
-                return;
-            }
             if (index < 0) {
                 // Empty space: the selected bubble jumps there.
                 drag = { prefix: "", dx: 0, dy: 0 };
@@ -212,6 +229,12 @@ app.registerExtension({
             const callback = w.callback;
             w.callback = function (...args) {
                 const result = callback?.apply(this, args);
+                if (w.name === "placement" && !automatic()) adopt();
+                if (automatic() && (w.name === "x" || w.name === "y")) {
+                    const typed = w.value;
+                    adopt(state().selected);
+                    w.value = typed;
+                }
                 draw();
                 refresh();
                 return result;
@@ -224,12 +247,7 @@ app.registerExtension({
             if (!output?.bubble_source) return;
             node.properties.bubble_source = output.bubble_source[0]; // survives switching workflow tabs
             const placed = output.bubble_placed;
-            const bubbles = allBubbles();
-            if (placed?.length === bubbles.length) {
-                placedSizes = placed.map((p) => p.font_size);
-                bubbles.forEach((b, i) => Object.assign(b, { ...placed[i], font_size: b.font_size }));
-                select(bubbles, state().selected);
-            }
+            node.properties.bubble_placed = placed?.length === state().others.length + 1 ? placed.map((p) => ({ ...p })) : [];
             loadSource(output.bubble_source[0]);
         };
         const onConfigure = node.onConfigure;

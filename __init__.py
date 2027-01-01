@@ -200,13 +200,12 @@ def window_sums(grid, h, w):
     return total[h:, w:] - total[:-h, w:] - total[h:, :-w] + total[:-h, :-w]
 
 
-def auto_place(width, height, bubbles, seed, person, face):
-    """Move each bubble to a random spot that covers no person and no other bubble.
+def auto_place(width, height, bubbles, person, face):
+    """Move each bubble to the spot nearest to its x, y that covers no person and no other bubble.
 
     person and face are 0/1 grids over the image. Without a free spot the font shrinks a little, and then
     the spot that covers the least is taken. Faces and other bubbles weigh far more than bodies.
     """
-    rng = np.random.default_rng(seed)
     rows, cols = person.shape
     cost = person + 20.0 * face
     placed = []
@@ -228,7 +227,8 @@ def auto_place(width, height, bubbles, seed, person, face):
             if sums.min() < 0.5:
                 break
         spots = np.argwhere(sums < sums.min() + 0.5)
-        top, left = map(int, spots[rng.integers(len(spots))])
+        offsets = ((spots + (h / 2, w / 2)) / (rows, cols) - (bubble["y"], bubble["x"])) * (height, width)
+        top, left = map(int, spots[np.hypot(*offsets.T).argmin()])
         cost[top:top + h, left:left + w] += 20
         x, y = (left + w / 2) / cols, (top + h / 2) / rows
 
@@ -275,7 +275,7 @@ class SpeechBubble:
             # Written by js/speech_bubble.js: {"selected": index, "others": [bubbles]}. The inputs above are the selected one.
             "optional": {
                 "bubbles": ("STRING", {"default": ""}),
-                "placement": (["manual", "auto"], {"tooltip": "auto: random spots that do not cover the person_mask"}),
+                "placement": (["manual", "auto"], {"tooltip": "auto: moves each bubble from its x, y to the nearest spot that does not cover the person_mask"}),
                 "person_mask": ("MASK", {"tooltip": "Needed for auto placement"}),
                 "face_mask": ("MASK", {"tooltip": "Faces stay clear even when a body must be covered. Tails point to them"}),
             },
@@ -309,7 +309,7 @@ class SpeechBubble:
 
             person = grid(person_mask)
             face = np.zeros_like(person) if face_mask is None else grid(face_mask)
-            drawn = auto_place(width, height, drawn, seed, person, face)
+            drawn = auto_place(width, height, drawn, person, face)
             ui["bubble_placed"] = [
                 {k: bubble[k] for k in ("x", "y", "tail_x", "tail_y", "font_size")} for bubble in drawn
             ]
@@ -393,8 +393,19 @@ if __name__ == "__main__":  # self-check: python_embeded\python.exe __init__.py
     full = np.ones((128, 128))
     face = np.zeros((128, 128))
     face[:64] = 1
-    spot = auto_place(512, 512, [{**style, "text": "하나"}], 1, full, face)[0]
+    spot = auto_place(512, 512, [{**style, "text": "하나"}], full, face)[0]
     assert spot["y"] > 0.5 and spot["font_size"] == 28  # nowhere free: smaller, and off the face
+    middle = np.zeros((128, 128))
+    middle[:, 50:78] = 1
+    small = {**style, "text": "하나", "font_size": 30}
+    for x, y in ((0.2, 0.3), (0.8, 0.7)):  # a free spot is kept, give or take a cell
+        spot = auto_place(512, 512, [{**small, "x": x, "y": y}], middle, face * 0)[0]
+        assert math.hypot(spot["x"] - x, spot["y"] - y) < 0.02
+    for x in (0.45, 0.55):  # on the person: off to the nearer side, at the same height
+        spot = auto_place(512, 512, [{**small, "x": x, "y": 0.5}], middle, face * 0)[0]
+        assert (spot["x"] < 50 / 128) == (x < 0.5) and abs(spot["y"] - 0.5) < 0.02
+    pair = auto_place(512, 512, [{**small, "x": 0.2, "y": 0.5}] * 2, middle, face * 0)
+    assert abs(pair[0]["y"] - pair[1]["y"]) > 0.1 and pair[1]["x"] < 0.5  # same spot: side by side
 
     def bubble_area(**changes):
         return np.count_nonzero(np.asarray(render_bubble(800, 800, "안녕하세요!", **{**opts, **changes})[0])[..., 3])
